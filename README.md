@@ -8,8 +8,8 @@ Skills are packaged instructions that extend AI coding agents (Claude Code, Curs
 
 | Skill | Description |
 |-------|-------------|
-| [dockerize](./dockerize) | Create production-ready Dockerfiles for haloy deployment |
-| [haloy-config](./haloy-config) | Create haloy.yaml configuration files for deploying applications with haloy |
+| [dockerize](./dockerize) | Create Dockerfiles for web apps, workers and TCP/UDP services |
+| [haloy-config](./haloy-config) | Create and validate Haloy configs for builds, targets, published ports, mTLS and Cloudflare visitor IPs |
 
 ## Installation
 
@@ -27,8 +27,9 @@ Haloy is a deployment platform that simplifies application deployment without ve
 
 Key features:
 - Docker-native (runs any containerized application)
-- Zero-downtime deployments with rolling updates
-- Automatic SSL/TLS certificate management
+- Rolling updates for HTTP targets without published host ports
+- Direct TCP and UDP port publishing with single-replica replacement deployments
+- Automatic HTTPS, optional per-domain client certificates and Cloudflare visitor IP forwarding
 - Health checks with auto-recovery
 - Instant rollbacks
 

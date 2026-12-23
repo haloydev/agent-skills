@@ -1,15 +1,11 @@
 ---
 name: dockerize
-description: Create a Dockerfile for the current project to deploy with haloy. Use when the user says "dockerize", "create a Dockerfile", "containerize my app", "make this deployable", or "prepare for haloy". This skill creates optimized, production-ready Dockerfiles without docker-compose. Not for multi-container setups requiring docker-compose, local development environments with multiple services, or Kubernetes manifests.
+description: Create or update a production Dockerfile and .dockerignore for a Haloy web app, worker, or TCP/UDP service. Use for "dockerize", "create a Dockerfile", "containerize my app", or "prepare a service for Haloy". For deployment settings such as host port mappings, domains or mTLS, use haloy-config.
 ---
 
 # Dockerize for Haloy
 
-Create production-ready Dockerfiles optimized for deployment with [haloy](https://haloy.dev).
-
-If the user's request involves docker-compose, multiple containers, or complex orchestration, inform them:
-
-> "This skill creates single Dockerfiles for haloy deployment. Haloy works like docker-compose but for production, handling orchestration through its own configuration. If you need multiple services, each should have its own Dockerfile and be defined as separate services in your `haloy.yaml`. Would you like me to create a Dockerfile for a specific service instead?"
+Create a production Dockerfile for the requested [Haloy](https://haloy.dev) target. In multi-target projects check which image, build context and Dockerfile the target uses. Targets can share images or use published images without a local build. Keep Compose and Kubernetes orchestration outside this skill.
 
 ## How It Works
 
@@ -33,30 +29,30 @@ If the user's request involves docker-compose, multiple containers, or complex o
    - Entry point / start command
    - Required environment variables
    - Static assets or build outputs
+   - Actual listeners, protocols, and existing Haloy configuration (see below)
 
-3. **Check for health endpoint** and ask user about creating one if missing (see Health Check section below)
+3. **Choose a health check** suited to the process. Only look for an HTTP endpoint when the app serves HTTP.
 
 4. **Create an optimized Dockerfile** following best practices:
    - Multi-stage builds to reduce image size
-   - Appropriate base images (Alpine when possible)
+   - Base images compatible with the runtime and dependencies
    - Proper layer ordering for cache efficiency
    - Non-root user for security
-   - HEALTHCHECK instruction pointing to the health endpoint
+   - A meaningful HEALTHCHECK when the runtime supports one
 
-5. **Provide haloy configuration guidance** if no `haloy.yaml` exists
+5. **Check the Dockerfile against the deployment config** and flag mismatches. Offer the `haloy-config` skill when deployment configuration is needed.
+
+## Listeners and Haloy Routing
+
+- Match `EXPOSE` to the process's **container** ports and protocols. For a web dashboard and game traffic use e.g. `EXPOSE 3000/tcp 27015/udp`. Ensure the process listens on an interface reachable from the container network. Omit `EXPOSE` for a worker with no listeners.
+- Haloy's `port` selects the container HTTP listener for `domains`. The separate `ports` list publishes TCP/UDP sockets on the host. Dockerfile `EXPOSE` alone publishes nothing. Never infer host bindings from it. A mixed HTTP and raw service can use both fields, with one replica and replacement deployments.
+- Haloy handles HTTPS, domain mTLS and Cloudflare visitor IP forwarding at the proxy. Keep the backend reachable by internal HTTP probes. Avoid direct host mappings to the protected HTTP listener. Keep client credentials and private keys outside the image and build context.
 
 ## Health Check Endpoint
 
-A `/health` endpoint is strongly recommended for all haloy deployments. Before creating the Dockerfile, check if the application has an existing health endpoint.
+For domain-routed apps, Haloy checks Docker health when available during startup and otherwise probes the configured HTTP path. Ongoing HTTP checks use `port` and `health_check_path` (defaults 8080 and `/`). Align the image probe and Haloy config. A useful probe must run with tools available in the final image.
 
-### Why Health Checks Matter
-
-Haloy uses health checks to:
-- **Zero-downtime deployments**: New containers must pass health checks before receiving traffic
-- **Auto-recovery**: Unhealthy containers are automatically restarted
-- **Deployment validation**: Deployments fail fast if the app cannot start properly
-
-Without a health check, haloy cannot verify your application is actually working, which can lead to routing traffic to broken containers.
+For a domainless worker or raw TCP/UDP service, skip the HTTP route examples. Use a service-native probe if available. Do not add an HTTP server just for Haloy or assume a published socket receives HTTP health checks.
 
 ### Check for Existing Health Endpoint
 
@@ -64,13 +60,9 @@ Search for existing health endpoints:
 - `/health`, `/healthz`, `/api/health`, `/_health`
 - Look for route definitions returning status 200 or `{ status: "ok" }`
 
-### Ask the User
+### Missing Endpoint
 
-If no health endpoint exists, ask the user:
-
-> "Your application doesn't appear to have a health check endpoint. Haloy uses health checks for zero-downtime deployments and auto-recovery. Would you like me to create a `/health` endpoint?"
-
-If the user agrees, create a minimal health endpoint appropriate for the framework:
+If no suitable path exists, ask whether to add a lightweight route. When requested, implement it in the project's framework.
 
 **TanStack Start** (`src/routes/health.tsx`):
 ```tsx
@@ -94,7 +86,7 @@ app.get('/health', (req, res) => {
 });
 ```
 
-**Next.js** (`app/health/route.ts` or `pages/api/health.ts`):
+**Next.js App Router** (`app/health/route.ts`):
 ```typescript
 export async function GET() {
   return Response.json({ status: 'ok' });
@@ -127,9 +119,9 @@ http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 
 Use defaults unless a critical value is missing. Only ask the user when needed.
 
-- **Health endpoint**: Ask only if no existing health route is found.
+- **Health endpoint**: For HTTP apps, reuse a working path before proposing a new route.
 - **Start command**: Use existing `scripts.start` or framework default. Ask if no clear entry point exists.
-- **Port**: Use common defaults (3000 for Node, 8000 for Python) unless a config file or env var specifies a port.
+- **Port**: Verify the production listener against the start command, environment, and any existing target configuration.
 - **Package manager**: Infer from lockfiles. If none exist, default to npm for Node and pip for Python.
 
 ## Base Image Versions
@@ -154,7 +146,7 @@ Use `slim` variants by default, `alpine` for smaller images (some compatibility 
 - Order instructions from least to most frequently changing
 - Use `.dockerignore` to exclude unnecessary files
 - Run as non-root user in production
-- Include EXPOSE for documentation
+- Document actual listeners with EXPOSE
 
 ### Multi-stage Build Pattern
 
@@ -171,11 +163,10 @@ RUN npm run build
 # Production stage
 FROM node:24-slim AS runner
 WORKDIR /app
-RUN addgroup -g 1001 -S appgroup && adduser -u 1001 -S appuser -G appgroup
-COPY --from=builder --chown=appuser:appgroup /app/dist ./dist
-COPY --from=builder --chown=appuser:appgroup /app/node_modules ./node_modules
-USER appuser
-EXPOSE 3000
+COPY --from=builder --chown=node:node /app/dist ./dist
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+USER node
+EXPOSE 3000/tcp
 CMD ["node", "dist/index.js"]
 ```
 
@@ -202,24 +193,23 @@ After creating the Dockerfile, provide output in this order:
 
 1. The complete Dockerfile
 2. A `.dockerignore` file if one doesn't exist
-3. Instructions to build and test locally:
+3. Build and test commands matched to the project. Bind local tests to loopback, include `/udp` for UDP, and omit `-p` for workers. For example, for HTTP on port 3000 use
    ```bash
    docker build -t myapp .
-   docker run -p 3000:3000 myapp
+   docker run --rm -p 127.0.0.1:3000:3000 myapp
    ```
-4. If no `haloy.yaml` exists, advise the user:
-   > "To complete your haloy setup, you'll need a `haloy.yaml` configuration file. You can either run the `/haloy-config` skill to generate one, or check the [haloy documentation](https://haloy.dev/docs) for configuration options."
+4. Report any mismatches with the active Haloy config. If none exists, suggest `haloy-config` or the [Haloy documentation](https://haloy.dev/docs).
 
 ## Reference Files
 
 Read the appropriate reference file for detailed instructions:
 
 - **Base Images**: `references/base-images.md` - Current recommended versions for all runtimes (check this first!)
-- **TanStack Start**: `references/tanstack-start.md` - Complete guide including health checks, database setup, and haloy.yaml examples
+- **TanStack Start**: `references/tanstack-start.md` - Complete guide including health checks, database setup, and deployment steps
 
 ## When to Create .dockerignore
 
-Always check for an existing `.dockerignore`. If missing, create one appropriate for the project type. Common exclusions:
+Check the actual build context for `.dockerignore` and Dockerfile-specific ignore rules. Preserve existing rules and add exclusions suited to the project, for example
 
 ```
 node_modules
@@ -238,4 +228,4 @@ target
 haloy.yaml
 ```
 
-**Important**: Always include `haloy.yaml` in `.dockerignore`. This file is used by haloy for deployment configuration but is not needed inside the container. Excluding it improves Docker layer caching since changes to `haloy.yaml` (like updating domains or environment variables) won't invalidate the build cache.
+Exclude the active deployment config (including alternate filenames) unless the build needs it. Exclude any private keys, local secrets and deployment-only CA files in the build context. The Haloy CLI reads `client_auth.ca_file` directly from the local filesystem.

@@ -85,13 +85,14 @@ FROM base
 COPY --from=prod-deps /app/node_modules /app/node_modules
 COPY --from=build /app/.output /app/.output
 
+EXPOSE 3000/tcp
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
-  CMD node -e "require('http').get('http://localhost:3000/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
+  CMD node -e "require('http').get('http://127.0.0.1:3000/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
 
 CMD ["pnpm", "start"]
 ```
 
-If the app listens on a port other than 3000, update the HEALTHCHECK URL to match the actual port.
+Match `EXPOSE`, the HEALTHCHECK URL and Haloy’s `port` to the actual HTTP listener. Set `health_check_path: /health` for this route. Ordinary HTTPS uses a domain without any `ports` mapping.
 
 ### Dockerfile Explanation
 
@@ -120,8 +121,9 @@ FROM base
 COPY --from=prod-deps /app/node_modules /app/node_modules
 COPY --from=build /app/.output /app/.output
 
+EXPOSE 3000/tcp
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
-  CMD node -e "require('http').get('http://localhost:3000/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
+  CMD node -e "require('http').get('http://127.0.0.1:3000/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
 
 CMD ["npm", "start"]
 ```
@@ -158,6 +160,7 @@ node_modules
 .DS_Store
 .env
 .env.*
+haloy.yaml
 ```
 
 ## haloy.yaml Configuration

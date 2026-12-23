@@ -1,333 +1,155 @@
-# Configuration Reference
+# Haloy configuration reference
 
-Exhaustive syntax reference for all haloy.yaml fields. Consult this when users need advanced features beyond the basics covered in SKILL.md.
+Use these notes for advanced settings. The [full reference](https://haloy.dev/docs/configuration-reference) covers the wider schema. YAML and TOML use snake_case, JSON uses camelCase. For a custom path, pass `--config path/to/config.yaml` to both validation and deployment.
 
-## File Discovery
+## Published ports
 
-Haloy searches the current directory for configuration in this order:
+Use `port` for the HTTP listener inside the container. Use [`ports`](https://haloy.dev/docs/ports) only when a client needs a direct host socket. A mapping bypasses Haloy's HTTPS proxy, redirects, client authentication and visitor IP handling. Internal communication between containers on the Haloy network needs no published port.
 
-1. `haloy.yaml`
-2. `haloy.yml`
-3. `haloy.json`
-4. `haloy.toml`
+Each quoted entry follows `[host_ip:]host_port:container_port[/tcp|udp]`. For example, an app with HTTPS on its web UI, a public UDP range and a host-only admin socket could use the following settings.
 
-Custom location: `haloy deploy --config /path/to/config.yaml`
-
-**Casing conventions:**
-- YAML/TOML: `snake_case` (e.g., `health_check_path`)
-- JSON: `camelCase` (e.g., `healthCheckPath`)
-
-## Environment Variables
-
-### Four Forms
-
-**Plain value:**
 ```yaml
-env:
-  - name: "NODE_ENV"
-    value: "production"
+name: relay
+server: haloy.example.com
+image: ghcr.io/acme/relay:v1.2.3
+domains:
+  - domain: relay.example.com
+port: 3000
+ports:
+  - "49152-49155:50000-50003/udp"
+  - "127.0.0.1:9001:9000"
 ```
 
-**From local environment variable (`from.env`):**
-```yaml
-env:
-  - name: "DATABASE_URL"
-    from:
-      env: "PRODUCTION_DATABASE_URL"
-```
-The deployer must set `PRODUCTION_DATABASE_URL` locally before running `haloy deploy`.
+- Both ports must be explicit and in 1–65535. Ranges must have the same length. TCP is the default. Bracket IPv6 addresses, e.g. `"[::1]:9001:9000/tcp"`.
+- Omitted IPs, `0.0.0.0` and `::` bind all interfaces. Flag public bindings and confirm the intended exposure. [Docker publishing](https://docs.docker.com/engine/network/port-publishing/) can bypass host firewall rules. Use loopback for server-only access and check upstream firewall policy for public ports.
+- TCP **host** ports 80, 443, 8080 and 9922 are reserved, including on loopback. A different host port can map to container 8080. UDP is independent.
+- Check for conflicting bindings within a target and across targets on the same server. A wildcard address overlaps any IP for the same host port and protocol. Haloy also checks for occupied sockets on the server at deployment.
+- Keep the default `haloy` network. Haloy rejects `host` and `none` with published ports. One replica and `replace` are required. Omit both fields when defaults suffice. Override inherited `rolling` and `replicas` as needed. Plan for a gap while the old container releases the port.
+- A target that omits `ports` inherits the root list. A target list replaces it in full. Prefer target-specific mappings when only one target needs them.
 
-**From secret provider (`from.secret`):**
-```yaml
-env:
-  - name: "DATABASE_PASSWORD"
-    from:
-      secret: "onepassword:production-db.password"
-```
-Requires a matching `secret_providers` block (see Secret Providers section).
+## Domain authentication
 
-**Build argument (`build_arg`):**
+Ordinary HTTPS requires no additional fields. To require a client certificate on one hostname and its redirect aliases, configure mutual TLS (mTLS) on that domain entry.
+
+```yaml
+name: console
+server: haloy.example.com
+image: ghcr.io/acme/console:v1.2.3
+domains:
+  - domain: console.example.com
+    aliases: [admin.example.com]
+    client_auth:
+      ca_file: ./certs/client-ca.pem
+```
+
+- Choose **exactly one** of `client_auth.ca_file` and `client_auth.ca_pem`. Both accept one or more public PEM CA certificates suitable for signing. Keep private keys and leaf certificates out of the bundle. Use a dedicated CA for the intended clients.
+- Prefer `ca_file` for an existing file. The CLI resolves relative paths beside the config and sends the validated bundle. Include it in CI. For inline certificates use a YAML literal block (`ca_pem: |`) preserving the original PEM line breaks. Never invent PEM data.
+- The policy covers HTTPS for the canonical domain and aliases, including alias redirects. Separate entries have independent policies. Check every route to a protected service, including other domains, raw host ports and untrusted containers on the shared network. HTTP redirects, ACME challenges and internal health checks are separate.
+- Each domain and alias must be unique within a target, ignoring case. A target's `domains` replaces the whole inherited list. Retain the existing authentication settings on every retained domain.
+- Check `haloy version` locally and in CI. Older CLIs can silently ignore security fields. Before rollout check `haloy server version --components` for the chosen server (use `-s <server>` if needed). The beta.78 daemon requires proxy generation 5 or newer and schema 2 or newer. If support cannot be confirmed, keep the policy and report the incompatibility.
+- Validate locally and describe how to verify on staging. A request with a trusted client certificate should work, and an HTTPS request without one should fail the handshake. Repeat for aliases. Check that any rollback configuration retains the required policy.
+
+### Cloudflare visitor IPs
+
+Only add `trusted_proxy: cloudflare` to a domain with `client_auth` when Cloudflare connects directly to Haloy and the app needs the visitor address. For plain mTLS omit `trusted_proxy`. Cloudflare is the only supported value.
+
+```yaml
+name: storefront
+server: haloy.example.com
+port: 3000
+domains:
+  - domain: shop.example.com
+    client_auth:
+      ca_file: ./certs/cloudflare-aop-ca.pem
+    trusted_proxy: cloudflare
+```
+
+1. Check proxied DNS, Full (strict) HTTPS and [custom Authenticated Origin Pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/) for all hostnames including aliases. Use the public CA that signed Cloudflare's **client** certificate. The global AOP certificate is shared across accounts. The origin server certificate serves a different purpose.
+2. Haloy checks the client certificate, the direct peer's Cloudflare IP range and exactly one valid `CF-Connecting-IP`. An intervening proxy that hides the peer address breaks this check. DNS-only mode cannot satisfy it either.
+3. Haloy strips incoming visitor headers and sets `X-Forwarded-For` to the single visitor IP. Check that the app reads that header only from the trusted proxy and does not depend on receiving `CF-Connecting-IP`. Avoid any alternate path to the backend that permits spoofed headers. See the [Haloy Cloudflare guide](https://haloy.dev/docs/cloudflare) for staging checks and rotation.
+
+## Environment variables and secrets
+
+Use exactly one of `value`, `from.env`, or `from.secret` per value source. Use non-sensitive literals for build arguments. A runtime variable with `build_arg: true` also becomes a build argument on local builds. An explicit argument of the same name takes precedence.
+
 ```yaml
 env:
-  - name: "NODE_ENV"
-    value: "production"
+  - name: NODE_ENV
+    value: production
     build_arg: true
-```
-Passes the variable as a Docker build argument in addition to a runtime env var.
-
-### Variable Interpolation
-
-Use `${VAR_NAME}` syntax inside `value:` strings to reference other env vars. Only `${VAR_NAME}` is supported (not bare `$VAR`). Does not apply to `from:`-sourced values. Undefined references remain as literal text. Circular dependencies trigger deployment errors.
-
-```yaml
-env:
-  - name: "DB_PASSWORD"
+  - name: DATABASE_URL
     from:
-      secret: "onepassword:db-creds.password"
-  - name: "DATABASE_URL"
-    value: "postgres://admin:${DB_PASSWORD}@db:5432/myapp"
+      env: PRODUCTION_DATABASE_URL
 ```
 
-### Environment File Loading Order
-
-1. `.env` (current directory)
-2. `.env.local` (overrides `.env`)
-3. `.env.{target}` (target-specific, e.g., `.env.production`)
-4. `~/.config/haloy/.env`
-
-### Multi-Target Env Merging
-
-Target-specific variables merge with base configuration. Duplicates are overridden by the target:
+- Haloy merges root and target `env` by name. The target wins. Inside `value` strings, `${VAR_NAME}` interpolates another variable in the effective config. Undefined references remain literal. Self-references and cycles fail.
+- Supply `from.env` on the CLI machine. Haloy loads `.env` and overriding `.env.local` files from the working directory, Haloy config directory and any separate project config directory. Explicit target selection can also fill unset values from `.env.<target>`. Validation checks all targets without `-t`, so make required variables available to that command.
+- Reference secrets as `provider:source:key`. Define the source under root `secret_providers`. Use an authenticated `op` CLI for 1Password or `sops` with decryption access for SOPS. SOPS paths are relative to the config. Optional formats are `yaml`, `json` and `dotenv`.
 
 ```yaml
+secret_providers:
+  onepassword:
+    production:
+      vault: Production
+      item: App
+  sops:
+    billing:
+      file: secrets/billing.enc.yaml
 env:
-  - name: "LOG_LEVEL"
-    value: "info"
-targets:
-  production:
-    env:
-      - name: "LOG_LEVEL"
-        value: "warn"
+  - name: DATABASE_URL
+    from:
+      secret: "onepassword:production:database_url"
+  - name: BILLING_TOKEN
+    from:
+      secret: "sops:billing:api.token"
 ```
 
-## Image Configuration
+The CLI resolves secrets during `haloy validate-config`. Avoid `--show-resolved-config` because it prints plaintext credentials. For API authentication the CLI checks `api_token` (e.g. `from.env`), the server's configured `token_env`, then `HALOY_API_TOKEN` as a CI fallback.
 
-### String Shorthand
+## Image configuration
 
-A plain string works anywhere an image is expected:
-
-```yaml
-image: "nginx:alpine"
-```
-
-For `images` map (named image references):
-```yaml
-images:
-  db: "postgres:18"
-  cache: "redis:7"
-```
-
-### Object Form
+Omit `image` for a default local Dockerfile build. A string such as `image: "ghcr.io/acme/api:v1.2.3"` selects a published image. For a custom build, resolve `build_config.context` relative to the config directory and `dockerfile` relative to that context. Build arguments are a list.
 
 ```yaml
 image:
-  repository: "my-app"        # required - Docker image name
-  tag: "v1.2.3"               # defaults to "latest"
-  build: true                  # build locally instead of pulling
-  source: "registry"           # "registry" or "local"
-  registry:                    # auth for private registries
-    server: "ghcr.io"
-    username: "my-user"
+  repository: my-app
+  build_config:
+    context: .
+    dockerfile: ./apps/web/Dockerfile
+    platform: linux/amd64
+    args:
+      - name: NODE_ENV
+        value: production
+  history:
+    strategy: local
+    count: 3
+```
+
+- A target `image` overrides individual fields of the root image. A target `image_key` selects a complete entry from root `images`. See [named images](examples.md#named-images).
+- Older CLIs including beta.75 and beta.78 can reject a valid `image_key` with “cannot specify both 'image' and 'imageRef'”. Check for an actual conflict first. If only the key is set, use a fixed CLI or inline the referenced image on affected versions. Check for inherited root build settings when converting to inline images.
+- For local builds, `build: true` or a `build_config` enables building. Explicit `build: false` disables it. Uploads default to `push: server` without registry credentials. `push: registry` requires `image.registry` and is inferred when supplied. Explicit server uploads conflict with registry credentials.
+- For private pulls, reuse credentials already configured with `haloy server registry login` when available. Otherwise use `image.registry` as below. Haloy infers the registry host from the repository unless `registry.server` overrides it.
+
+```yaml
+image:
+  repository: ghcr.io/acme/api
+  tag: v1.2.3
+  registry:
+    username:
+      from:
+        env: GHCR_USER
     password:
       from:
-        secret: "onepassword:ghcr-creds.password"
-  build_config:
-    context: "."               # build directory (default: current dir)
-    dockerfile: "Dockerfile"   # path to Dockerfile
-    platform: "linux/amd64"    # target architecture
-    args:                      # build-time variables
-      NODE_ENV: "production"
-    push: "server"             # "registry" or "server"
-  history:
-    strategy: "local"          # "local", "registry", or "none"
-    keep: 3                    # number of images to retain
+        env: GHCR_TOKEN
 ```
 
-### Registry Authentication
+- `pull_policy` accepts `always` (default), `if_missing` and `never`.
+- `history.strategy` defaults to `local` with `count: 6`. For `registry`, use an explicit immutable `tag`, a positive `count` and a `pattern`. Use `none` to disable rollback.
 
-Supports GitHub Container Registry (GHCR), Docker Hub, Azure Container Registry, AWS ECR, and self-hosted registries. Credentials can be provided directly or referenced from environment variables and secret providers. Haloy can auto-detect the registry server from the repository name.
+## Volumes, presets and hooks
 
-### History / Rollback Strategies
-
-- **local** (default): Preserves tagged images locally with configurable retention count
-- **registry**: Relies on immutable registry tags matching specified patterns
-- **none**: Disables rollback capability (used by database/service presets)
-
-## Secret Providers
-
-### 1Password Setup
-
-```yaml
-secret_providers:
-  onepassword:
-    source-name:
-      account: "optional-account-id"
-      vault: "VaultName"
-      item: "ItemName"
-```
-
-### Reference Format
-
-```
-"onepassword:<source-name>.<field-name>"
-```
-
-### Full Example
-
-```yaml
-secret_providers:
-  onepassword:
-    production-db:
-      vault: "Production"
-      item: "Database Credentials"
-
-env:
-  - name: "DB_PASSWORD"
-    from:
-      secret: "onepassword:production-db.password"
-  - name: "DATABASE_URL"
-    value: "postgres://admin:${DB_PASSWORD}@db:5432/myapp"
-```
-
-### Where Secrets Can Be Used
-
-- Environment variables (`from.secret`)
-- Registry authentication (`password.from.secret`)
-- API tokens
-- Build arguments (combined with `build_arg: true`)
-
-### Prerequisites
-
-- 1Password CLI (`op`) must be installed and authenticated
-- Vaults and items must exist with the referenced fields
-
-### Validation
-
-```bash
-haloy validate-config                       # checks without displaying secrets
-haloy validate-config --show-resolved-config # displays resolved values
-```
-
-## Volumes
-
-### Named Volumes (Recommended)
-
-```yaml
-volumes:
-  - "app-data:/app/data"
-  - "postgres-data:/var/lib/postgresql/data"
-```
-
-### Bind Mounts
-
-```yaml
-volumes:
-  - "/var/app/data:/app/data"
-  - "/home/user/logs:/app/logs:ro"
-```
-
-**Absolute paths are mandatory** for bind mounts. Relative paths resolve relative to the daemon container's filesystem, not the local machine, creating data loss risks.
-
-### Mount Modifiers
-
-- `:ro` - read-only access
-- `:rw` - read-write (default)
-- `:z` - SELinux shared labeling
-- `:Z` - SELinux private labeling
-
-## Deploy Hooks
-
-### Per-Target Hooks
-
-```yaml
-pre_deploy:
-  - "npm run db:migrate"
-  - "npm run db:seed"
-post_deploy:
-  - "curl -X POST https://hooks.slack.com/notify"
-```
-
-- `pre_deploy`: Executes before target deployment on the local machine
-- `post_deploy`: Executes after target deployment on the local machine
-
-### Global Hooks (Top-Level Only)
-
-```yaml
-global_pre_deploy:
-  - "echo 'Starting deployment'"
-global_post_deploy:
-  - "echo 'All targets deployed'"
-```
-
-- `global_pre_deploy`: Runs once before all target deployments
-- `global_post_deploy`: Runs once after all target deployments
-
-## Naming Strategy
-
-```yaml
-naming_strategy: "dynamic"   # default
-```
-
-- **dynamic** (default): Containers get unique names per deployment
-- **static**: Container names are fixed. Requires `deployment_strategy: "replace"` (the default for targets without domains) and does not support multiple replicas
-
-## Protected Targets
-
-```yaml
-protected: true    # default: false
-```
-
-- Protected targets are skipped by `haloy deploy --all`
-- Deploy explicitly with `haloy deploy -t targetname`
-- Force inclusion with `--include-protected`
-
-## Presets
-
-### Database Preset
-
-`preset: "database"` automatically sets:
-- `deployment_strategy: "replace"`
-- `naming_strategy: "static"`
-- `protected: true`
-- `image.history.strategy: "none"`
-
-### Service Preset
-
-`preset: "service"` automatically sets:
-- `deployment_strategy: "replace"`
-- `naming_strategy: "static"`
-- `image.history.strategy: "none"`
-
-## API Token
-
-```yaml
-api_token:
-  from:
-    env: "MY_HALOY_TOKEN"
-```
-
-Usually not needed. Haloy reads the token from `~/.config/haloy/client.yaml` by default.
-
-## All Fields Summary
-
-### Global-Only Fields (Top-Level)
-
-| Field | Type | Purpose |
-|-------|------|---------|
-| `targets` | object | Defines multiple deployment targets |
-| `images` | map | Named image references (strings or objects) |
-| `secret_providers` | object | Configure secret providers |
-| `global_pre_deploy` | array | Commands before all deployments |
-| `global_post_deploy` | array | Commands after all deployments |
-
-### Target-Level Fields
-
-| Field | Type | Default |
-|-------|------|---------|
-| `name` | string | Required for single-deployment |
-| `server` | string | Haloy server URL |
-| `image` | string/object | Docker image reference |
-| `port` | string/integer | "8080" |
-| `replicas` | integer | 1 |
-| `domains` | array | Domain routing config |
-| `health_check_path` | string | "/" |
-| `env` | array | Environment variables |
-| `volumes` | array | Volume mounts |
-| `deployment_strategy` | string | "rolling" with domains, "replace" without |
-| `naming_strategy` | string | "dynamic" |
-| `protected` | boolean | false |
-| `preset` | string | "database" or "service" |
-| `pre_deploy` | array | Commands before this target deploys |
-| `post_deploy` | array | Commands after this target deploys |
-| `network` | string | "haloy" |
-| `api_token` | object | Auth config (usually not needed) |
+- Prefer named volumes such as `app-data:/app/data`. Bind mounts need an absolute Linux path on the server and an absolute container path, e.g. `/srv/assets:/app/assets:ro`. Check the image version's data directory.
+- `naming_strategy` defaults to `dynamic`. Use `static` for a stable container name with `replace` and one replica.
+- Both `preset: service` and `preset: database` default to static naming, replacement, `image.pull_policy: if_missing` and `image.history.strategy: none` for explicit images. The database preset also enforces `protected: true`.
+- `haloy deploy --all` skips protected targets. Use `haloy deploy -t <key>` for a specific target. Only suggest `--all --include-protected` if every protected target is intended.
+- Hooks run locally on the CLI machine. Use root `global_pre_deploy` and `global_post_deploy` for commands run once, and `pre_deploy` and `post_deploy` for each target. Each is a list of commands.

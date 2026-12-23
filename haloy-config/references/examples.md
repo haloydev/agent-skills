@@ -1,247 +1,131 @@
-# Example Interactions
+# Haloy configuration examples
 
-## With Configured Servers
+## Web app with an existing Dockerfile
 
-**User**: "Create a haloy config for this project"
+> Prepare my Next.js app for Haloy on haloy.example.com. Serve app.example.com and redirect www.app.example.com there.
 
-**Agent**:
-1. Checks for Dockerfile - found
-2. Checks `~/.config/haloy/client.yaml` - finds configured servers
-3. Detects Next.js from package.json
-4. Infers app name "my-nextjs-app" from package.json
-5. Detects port 3000 from framework
-6. Finds `/api/health` endpoint in the codebase
+The production process listens on 3000 and the project implements `/api/health`. Use the default local build. Point both hostnames at the server.
 
-**Agent asks**:
-> "I found these configured haloy servers. Which one would you like to deploy to?"
-> - example.haloy.dev
-> - prod.mycompany.com
-
-**User**: "example.haloy.dev"
-
-**Agent asks**:
-> "What domain should this app be accessible at?"
-
-**User**: "myapp.example.com"
-
-**Agent asks**:
-> "Would you like to add any domain aliases? (e.g., www.myapp.example.com)"
-
-**User**: "yes, www.myapp.example.com"
-
-**Agent creates** `haloy.yaml`:
 ```yaml
-name: "my-nextjs-app"
-server: "example.haloy.dev"
+name: my-nextjs-app
+server: haloy.example.com
 domains:
-  - domain: "myapp.example.com"
-    aliases:
-      - "www.myapp.example.com"
-port: "3000"
-health_check_path: "/api/health"
+  - domain: app.example.com
+    aliases: [www.app.example.com]
+port: 3000
+health_check_path: /api/health
 ```
 
-**Agent provides next steps**:
-> Your `haloy.yaml` has been created.
->
-> **DNS Setup**: Remember to configure DNS with your domain provider. Point `myapp.example.com` and `www.myapp.example.com` to your haloy server's IP address using A records.
->
-> To deploy:
-> 1. Validate the config: `haloy validate-config`
-> 2. Deploy: `haloy deploy`
+Run `haloy validate-config`. The deployment command is `haloy deploy`.
 
-## With Database Detection
+## Published worker image
 
-**User**: "Create a haloy config for this project"
+> Deploy ghcr.io/acme/event-worker:v1.2.3 as an internal worker on haloy.example.com.
 
-**Agent**:
-1. Checks for Dockerfile - found
-2. Checks `~/.config/haloy/client.yaml` - finds configured servers
-3. Detects TanStack Start from package.json
-4. Detects `@prisma/client` in dependencies
-5. Checks `prisma/schema.prisma` - finds `provider = "postgresql"`
-
-**Agent asks**:
-> "I found these configured haloy servers. Which one would you like to deploy to?"
-> - example.haloy.dev
-> - prod.mycompany.com
-
-**User**: "example.haloy.dev"
-
-**Agent asks**:
-> "What domain should this app be accessible at?"
-
-**User**: "todo.example.com"
-
-**Agent asks**:
-> "Would you like to add any domain aliases?"
-
-**User**: "no"
-
-**Agent asks**:
-> "I detected PostgreSQL database dependencies (Prisma). Would you like to add a self-hosted database service, or will you use an external provider (Supabase, Neon, RDS, etc.)?"
-> - Add self-hosted database
-> - Use external provider
-
-**User**: "Add self-hosted database"
-
-**Agent creates** `haloy.yaml`:
 ```yaml
-server: "example.haloy.dev"
-env:
-  - name: POSTGRES_USER
-    value: "postgres"
-  - name: POSTGRES_PASSWORD
-    value: "change-me-in-production"
-  - name: POSTGRES_DB
-    value: "todo_app"
+name: event-worker
+server: haloy.example.com
+image: ghcr.io/acme/event-worker:v1.2.3
+```
 
+No Dockerfile, host port or domain is needed. Haloy defaults to replacement. If other containers must address a service by a fixed name, consider static naming with one replica.
+
+## HTTP and UDP in a multi-target project
+
+> Keep the website rolling with two replicas. The game server has an HTTPS dashboard on port 3000, needs public UDP 27015 and has a host-only TCP admin listener on 9000.
+
+```yaml
+server: haloy.example.com
+replicas: 2
 targets:
-  postgres:
-    preset: database
-    image: "postgres:18"
-    port: 5432
-    volumes:
-      - postgres-data:/var/lib/postgresql
-
-  todo-app:
-    domains:
-      - domain: "todo.example.com"
-    port: 3000
-    env:
-      - name: DATABASE_URL
-        value: "postgres://postgres:change-me-in-production@postgres:5432/todo_app"
-      - name: NODE_ENV
-        value: "production"
-```
-
-**Agent provides next steps**:
-> Your `haloy.yaml` has been created with a self-hosted PostgreSQL database.
->
-> **Important**: Change `POSTGRES_PASSWORD` to a secure value before deploying to production.
->
-> **DNS Setup**: Remember to configure DNS with your domain provider. Point `todo.example.com` to your haloy server's IP address.
->
-> To deploy:
-> 1. Validate the config: `haloy validate-config`
-> 2. Deploy: `haloy deploy`
-
-## With a Published Image
-
-**User**: "Create a haloy config for this service. The image is already published to GHCR."
-
-**Agent**:
-1. Checks for Dockerfile - not required because the user already has a published image
-2. Checks `~/.config/haloy/client.yaml` - finds configured servers
-3. Detects a Node.js service from `package.json`
-4. Infers app name "event-worker"
-5. Notes this should use explicit image configuration instead of Haloy's default local build flow
-
-**Agent asks**:
-> "I found these configured haloy servers. Which one would you like to deploy to?"
-> - example.haloy.dev
-> - prod.mycompany.com
-
-**User**: "prod.mycompany.com"
-
-**Agent asks**:
-> "What published image should Haloy deploy? For example: `ghcr.io/acme/event-worker:v1.2.3`"
-
-**User**: "ghcr.io/acme/event-worker:v1.2.3"
-
-**Agent asks**:
-> "Does this service need a public domain, or is it an internal worker?"
-
-**User**: "Internal worker"
-
-**Agent creates** `haloy.yaml`:
-```yaml
-name: "event-worker"
-server: "prod.mycompany.com"
-image: "ghcr.io/acme/event-worker:v1.2.3"
-```
-
-**Agent provides next steps**:
-> Your `haloy.yaml` has been created to deploy the published GHCR image directly.
->
-> Because it has no domains, Haloy deploys it with the `replace` strategy and other containers reach it by container name. Leave `deployment_strategy` unset; `rolling` is rejected for targets without domains.
->
-> To deploy:
-> 1. Validate the config: `haloy validate-config`
-> 2. Deploy: `haloy deploy`
-
-## With Multiple Images and `image_key`
-
-**User**: "Create a haloy config for this app. I need a web target and a worker target with different images."
-
-**Agent**:
-1. Checks for Dockerfile - found
-2. Checks `~/.config/haloy/client.yaml` - finds configured servers
-3. Detects a monorepo layout where web and worker should not share the same image
-4. Chooses root `images` plus target `image_key` instead of duplicating image blocks per target
-
-**Agent asks**:
-> "I found these configured haloy servers. Which one would you like to deploy to?"
-> - example.haloy.dev
-> - prod.mycompany.com
-
-**User**: "example.haloy.dev"
-
-**Agent asks**:
-> "What domain should the web target use?"
-
-**User**: "app.example.com"
-
-**Agent creates** `haloy.yaml`:
-```yaml
-name: "acme-app"
-server: "example.haloy.dev"
-images:
   web:
-    repository: "acme-web"
-    tag: "latest"
-    build_config:
-      context: "."
-      dockerfile: "./apps/web/Dockerfile"
-  worker:
-    repository: "acme-worker"
-    tag: "latest"
-    build_config:
-      context: "."
-      dockerfile: "./apps/worker/Dockerfile"
+    image: ghcr.io/acme/web:v1.2.3
+    domains:
+      - domain: www.example.com
+    port: 3000
+  game:
+    image: ghcr.io/acme/game:v1.2.3
+    domains:
+      - domain: game.example.com
+    port: 3000
+    replicas: 1
+    ports:
+      - "27015:27015/udp"
+      - "127.0.0.1:9000:9000/tcp"
+```
 
+The web target defaults to rolling. The game target replaces its single container, briefly interrupting service. The public UDP binding should produce a warning from `haloy validate-config`. Only the dashboard goes through HTTPS. Use `haloy deploy -t game` to update the game alone.
+
+## Protect an existing hostname
+
+> Require client certificates for the console and its old hostname. We already have certs/client-ca.pem.
+
+```yaml
+name: console
+server: haloy.example.com
+image: ghcr.io/acme/console:v1.2.3
+port: 3000
+domains:
+  - domain: console.example.com
+    aliases: [old-console.example.com]
+    client_auth:
+      ca_file: ./certs/client-ca.pem
+```
+
+Use the issuing CA bundle beside the config. The alias requires a certificate before redirecting over HTTPS. No Cloudflare trust is needed. If adding another domain later, decide separately whether it may expose this backend. See [Domain authentication](config-reference.md#domain-authentication) for Cloudflare and compatibility checks.
+
+## Named images
+
+> Use the same published web image in staging and production and a separate worker image for background jobs.
+
+```yaml
+server: haloy.example.com
+images:
+  web: ghcr.io/acme/web:v1.2.3
+  worker: ghcr.io/acme/worker:v1.2.3
 targets:
   production:
-    image_key: "web"
+    image_key: web
     domains:
-      - domain: "app.example.com"
-    port: 3000
-
+      - domain: app.example.com
+  staging:
+    image_key: web
+    domains:
+      - domain: staging.example.com
   jobs:
-    image_key: "worker"
+    image_key: worker
 ```
 
-**Agent provides next steps**:
-> The `jobs` target has no domains, so it deploys with the `replace` strategy and is reached by container name. Leave `deployment_strategy` unset on it.
->
-> Your `haloy.yaml` has been created with named images so each target can resolve the correct image without duplicating configuration.
->
-> **DNS Setup**: Point `app.example.com` to your haloy server.
->
-> To deploy:
-> 1. Validate the config: `haloy validate-config`
-> 2. Deploy: `haloy deploy`
+Validate with `haloy validate-config`. Use `haloy deploy -t staging` to deploy only staging. See [image configuration](config-reference.md#image-configuration) if an older CLI rejects the key.
 
-## Without Configured Servers
+## Separate local builds
 
-**User**: "Create a haloy config"
+> Build the web and worker images from their Dockerfiles in apps/web and apps/worker, using the repository root as context.
 
-**Agent**:
-1. Checks for Dockerfile - found
-2. Checks `~/.config/haloy/client.yaml` - no servers configured
-3. Checks if haloy CLI is installed - not found
+```yaml
+server: haloy.example.com
+targets:
+  web:
+    image:
+      build_config:
+        context: .
+        dockerfile: ./apps/web/Dockerfile
+    domains:
+      - domain: app.example.com
+    port: 3000
+  jobs:
+    image:
+      build_config:
+        context: .
+        dockerfile: ./apps/worker/Dockerfile
+```
 
-**Agent responds**:
-> "No haloy servers configured. To deploy with haloy, you'll need to install the CLI and add a server first. See: https://haloy.dev/docs/client-installation"
->
-> Once installed, run `haloy server add` to configure your server, then run this skill again.
+Validate both builds with `haloy validate-config` to check the paths. Use `haloy deploy -t web` or `haloy deploy -t jobs` for one target, or `haloy deploy --all` for both.
+
+## Database detection
+
+If a project's Prisma datasource uses PostgreSQL, check whether the user already has a database. For a managed database, source `DATABASE_URL` via `from.env` or `from.secret`. For a self-hosted database, see [the PostgreSQL example](../SKILL.md#with-self-hosted-database-multi-target). Keep the database internal. Its protected target requires an explicit first deployment.
+
+## No registered server
+
+If the user supplies a hostname, use it even when the CLI has no registered servers. Otherwise ask for the hostname. Explain how to [install the CLI](https://haloy.dev/docs/client-installation) if needed and configure credentials locally with `haloy server add` or use `HALOY_API_TOKEN` in CI.
