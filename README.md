@@ -2,7 +2,7 @@
 
 A collection of LLM skills for [Haloy](https://haloy.dev), the cloudless deployment tool.
 
-Skills are packaged instructions that extend AI coding agents (Claude Code, Cursor, Copilot, etc.) with specialized capabilities. This repository follows the [Agent Skills format](https://agentskills.io).
+Skills are packaged instructions that extend AI coding agents (Claude Code, Antigravity, Cursor, Copilot, etc.) with specialized capabilities. This repository follows the [Agent Skills format](https://agentskills.io).
 
 ## Available Skills
 
